@@ -46,7 +46,7 @@ func ReadDir(root string) (Store, error) {
 	if len(files) == 0 {
 		return Store{}, fmt.Errorf("no .jsonl store under %s", dir)
 	}
-	sort.Strings(files)
+	sortFiles(files)
 	srcs := map[string][]byte{}
 	for _, f := range files {
 		if src, e := os.ReadFile(filepath.Join(root, f)); e == nil {
@@ -81,20 +81,58 @@ func ReadDir(root string) (Store, error) {
 // nothing else keeps its order too. Re-encoding a line no one changed puts it
 // in every export's diff (ADR-0061).
 func Normalize(st Store, split bool) (map[string][]byte, error) {
+	l := Monolith
+	if split {
+		l = PerPlan
+	}
+	return NormalizeLayout(st, l)
+}
+
+// Layout is how Normalize lays the store out on disk.
+type Layout int
+
+const (
+	// Monolith keeps each line in the file it was read from.
+	Monolith Layout = iota
+	// PerPlan writes one file per plan: .beads/plans/<plan>.jsonl.
+	PerPlan
+	// PerBead writes one file per bead: .beads/plans/<plan>/<bead>.jsonl
+	// (ADR-0067). Two PRs that change two different beads then never change
+	// one file, so git cannot report a conflict between them: with a file per
+	// plan, closing steps 4 and 5 of one plan in two PRs edits neighbouring
+	// lines, which git reports as a conflict.
+	PerBead
+)
+
+// BeadPath is where the per-bead layout keeps a bead of plan (ADR-0067).
+func BeadPath(plan, id string) string {
+	return ".beads/plans/" + planSlug(plan) + "/" + planSlug(id) + ".jsonl"
+}
+
+// NormalizeLayout is Normalize with the layout named. In the per-bead layout
+// a line Merge kept as committed is still written as read, wherever it moves:
+// migrating to the layout moves every bead without rewriting one.
+func NormalizeLayout(st Store, layout Layout) (map[string][]byte, error) {
 	groups := map[string][]Issue{}
 	for _, it := range st.Issues {
 		if it.raw == nil {
 			continue
 		}
 		dest := it.File
-		if split && !(it.asRead && strings.HasPrefix(it.File, ".beads/plans/")) {
+		switch {
+		case layout == PerBead && it.ID != "":
+			dest = BeadPath(it.Plan, it.ID)
+		case layout == PerBead:
+			// No id, no file of its own: the plan's keyless lines share one.
+			dest = ".beads/plans/" + planSlug(it.Plan) + "/_noid.jsonl"
+		case layout == PerPlan && !(it.asRead && strings.HasPrefix(it.File, ".beads/plans/")):
 			dest = ".beads/plans/" + planSlug(it.Plan) + ".jsonl"
 		}
 		groups[dest] = append(groups[dest], it)
 	}
 	out := map[string][]byte{}
 	for dest, issues := range groups {
-		asRead := func(it Issue) bool { return it.asRead && it.File == dest }
+		asRead := func(it Issue) bool { return it.asRead && (it.File == dest || layout == PerBead) }
 		untouched := true
 		for _, it := range issues {
 			untouched = untouched && asRead(it)

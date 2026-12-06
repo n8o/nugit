@@ -117,3 +117,38 @@ func TestNumericIDAndTrim(t *testing.T) {
 		t.Errorf("type/status not trimmed+lowered: %+v", is[0])
 	}
 }
+
+// ADR-0067: in the per-bead layout the directory is the plan, and a plan's
+// files read in step order.
+func TestPerBeadLayoutReads(t *testing.T) {
+	files := []string{
+		"apps/x/.beads/plans/acme-rift/acme-rift-10.jsonl",
+		"apps/x/.beads/plans/acme-rift/acme-rift-2.jsonl",
+		"apps/x/.beads/plans/acme-dock/acme-dock-1.jsonl",
+	}
+	sortFiles(files)
+	srcs := map[string][]byte{
+		files[0]: []byte(`{"id":"acme-dock-1","title":"d","status":"open"}`),
+		files[1]: []byte(`{"id":"acme-rift-2","title":"b","status":"open"}`),
+		files[2]: []byte(`{"id":"acme-rift-10","title":"c","status":"open"}`),
+	}
+	st := fromFiles(files, srcs)
+	var got []string
+	for _, it := range st.Issues {
+		got = append(got, it.Plan+":"+it.ID)
+	}
+	if strings.Join(got, " ") != "acme-dock:acme-dock-1 acme-rift:acme-rift-2 acme-rift:acme-rift-10" {
+		t.Errorf("issues = %v", got)
+	}
+	if !st.PerBead() {
+		t.Error("PerBead = false")
+	}
+	if fs := Lint(st); len(fs) != 0 {
+		t.Errorf("per-bead store has lint findings: %+v", fs)
+	}
+	for _, f := range []string{".beads/plans/rift.jsonl", ".beads/issues.jsonl", ".beads/x/y/z.jsonl", "plans/rift/a.jsonl"} {
+		if p, ok := PlanDir(f); ok {
+			t.Errorf("PlanDir(%q) = %q", f, p)
+		}
+	}
+}
