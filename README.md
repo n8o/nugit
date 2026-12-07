@@ -114,6 +114,8 @@ agent's progress as its own. `plan.scope: all` opts back into the whole board.
 nugit plan check                     # lint the store the way pr-render reads it
 nugit plan normalize -write          # one stable line per bead → git can merge it
 nugit plan normalize -split -write   # one file per plan → agents stop overlapping
+nugit plan normalize -split -per-bead -write
+                                     # one file per bead → PRs on different beads never conflict
 nugit plan normalize -split -merge HEAD -merge-base <base-file> -write
                                      # …and a database behind HEAD cannot revert it
 ```
@@ -125,7 +127,11 @@ hand-merge invents states no `bd` command produced. Normalizing gives every bead
 one stable line (sorted by plan, then natural id, keys sorted, every field `bd`
 writes preserved byte-exact), so those two agents produce **disjoint hunks that
 merge by themselves**. `-split` goes further and gives each plan its own file, so
-they never touch the same path at all. Both are `bd`-safe: only the
+they never touch the same path at all. Inside one plan, though, two PRs that
+change neighbouring steps still edit neighbouring lines, and git reports that
+as a conflict. `-per-bead` gives each bead its own file
+(`.beads/plans/<plan>/<bead>.jsonl`, ADR-0067), so the only conflict left is two
+PRs changing the same bead; once a store is per bead, exports keep it that way. Both are `bd`-safe: only the
 serialization is rewritten, never a status or a value. Run it after `bd export`,
 before `git add`.
 

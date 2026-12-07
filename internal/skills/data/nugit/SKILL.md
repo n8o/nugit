@@ -243,6 +243,7 @@ the issue in the bead's id or body.
                                 # writes only your objective's plan; claim the
                                 # objective first, add plans with -plans p,…
                                 # -write updates the base file; never save the export over it
+                                # a store laid out per bead (ADR-0067) stays per bead
   nugit plan check              # what pr-render will say about it
   ```
 

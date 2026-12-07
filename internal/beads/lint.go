@@ -227,7 +227,7 @@ func checkPlanSpread(st Store) []item {
 			order = append(order, fam)
 			files[fam] = map[string]bool{}
 		}
-		files[fam][it.File] = true
+		files[fam][planUnit(it.File)] = true
 	}
 	var fs []item
 	for _, fam := range order {

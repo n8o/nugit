@@ -114,7 +114,7 @@ func Read(repo gitutil.Repo, ref, prefix string) (Store, bool) {
 	if len(files) == 0 {
 		return Store{}, false
 	}
-	sort.Strings(files) // stable order across runs
+	sortFiles(files) // stable order across runs
 	srcs, err := repo.ShowFiles(ref, files)
 	if err != nil {
 		return Store{}, false
@@ -214,8 +214,9 @@ func dedupByID(in []Issue) []Issue {
 // assignPlans resolves every issue's plan, most explicit signal first:
 //
 //  1. an authored `plan` field on the line — always wins;
-//  2. the store file's stem when the store is SHARDED (.beads/plans/rift.jsonl
-//     → "rift"). A sharded store is the layout that stops concurrent agents
+//  2. the directory a per-bead file sits in (.beads/plans/rift/rift-16.jsonl
+//     → "rift", ADR-0067), else the store file's stem when the store is
+//     SHARDED (.beads/plans/rift.jsonl → "rift"). A sharded store is the layout that stops concurrent agents
 //     colliding, and there the file is the plan by construction;
 //  3. the id family — the id minus its last dash-separated segment, but only
 //     when the id has three or more segments. `bd`'s native ids are
@@ -230,12 +231,54 @@ func assignPlans(st *Store) {
 		if it.Plan != "" {
 			continue
 		}
+		if plan, ok := PlanDir(it.File); ok {
+			it.Plan = plan
+			continue
+		}
 		if st.Sharded && it.File != "" {
 			it.Plan = strings.TrimSuffix(path.Base(it.File), ".jsonl")
 			continue
 		}
 		it.Plan = IDFamily(it.ID)
 	}
+}
+
+// PlanDir returns the plan a per-bead store file names (ADR-0067): file is
+// .beads/plans/<plan>/<bead>.jsonl, under any nugit root. ok is false for
+// every other layout.
+func PlanDir(file string) (plan string, ok bool) {
+	dir := path.Dir(file)
+	plans := path.Dir(dir)
+	if dir == "." || path.Base(plans) != "plans" || path.Base(path.Dir(plans)) != ".beads" {
+		return "", false
+	}
+	return path.Base(dir), true
+}
+
+// PerBead reports whether any of the store's files is in the per-bead
+// layout (ADR-0067).
+func (s Store) PerBead() bool {
+	for _, f := range s.Files {
+		if _, ok := PlanDir(f); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// planUnit is the file, or for the per-bead layout the directory, that holds
+// one plan: what two agents advancing the same plan both write.
+func planUnit(file string) string {
+	if _, ok := PlanDir(file); ok {
+		return path.Dir(file)
+	}
+	return file
+}
+
+// sortFiles orders store paths so a plan's per-bead files read in step order
+// (rift-2 before rift-10), as the steps of a per-plan file are written.
+func sortFiles(files []string) {
+	sort.SliceStable(files, func(i, j int) bool { return naturalLess(files[i], files[j]) })
 }
 
 // IDFamily derives the plan family from a bead id. Exported because the rule is

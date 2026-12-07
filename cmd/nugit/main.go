@@ -185,6 +185,8 @@ plan flags:
              -fail-on f        exit non-zero on: fail (default) | warn | none
   normalize  -C dir  -write    canonicalize the store (default: report what would change)
              -split            shard into .beads/plans/<plan>.jsonl, one file per plan
+             -per-bead         with -split: one file per bead, .beads/plans/<plan>/<bead>.jsonl,
+                               so PRs changing different beads never conflict (kept once used)
              -merge ref        with -split: keep what ref's store has that a stale database would revert
              -merge-base f     with -merge: the merge base, for an exact three-way merge; -write
                                replaces it with the next one (keep the file, never save bd's export over it)
@@ -1897,11 +1899,16 @@ func cmdPlanNormalize(args []string) int {
 	dir := fs.String("C", ".", "repo directory")
 	write := fs.Bool("write", false, "write the files (default: report what would change)")
 	split := fs.Bool("split", false, "shard the store into .beads/plans/<plan>.jsonl, one file per plan")
+	perBead := fs.Bool("per-bead", false, "with -split: one file per bead, .beads/plans/<plan>/<bead>.jsonl, so PRs that change different beads never conflict (ADR-0067); kept by default once the store uses it")
 	merge := fs.String("merge", "", "with -split: fold in the store committed at this ref, so a database behind it cannot revert it (ADR-0047)")
 	mergeBase := fs.String("merge-base", "", "with -merge: the base of the three-way merge, which -write replaces with the next export's base (a missing file means no base; ADR-0064)")
 	var plans stringList
 	fs.Var(&plans, "plans", "with -merge: also export these plans, comma-separated and repeatable; \"all\" exports every plan (default: only the plan of the branch's objective, ADR-0061)")
 	_ = fs.Parse(args)
+	if *perBead && !*split {
+		fmt.Fprintln(os.Stderr, "nugit plan normalize: -per-bead needs -split")
+		return 2
+	}
 	if len(plans) > 0 && *merge == "" {
 		fmt.Fprintln(os.Stderr, "nugit plan normalize: -plans needs -merge (the other plans are written as that ref has them)")
 		return 2
@@ -1919,6 +1926,9 @@ func cmdPlanNormalize(args []string) int {
 			return 2
 		}
 		committed, ok := beads.Read(gitutil.Repo{Dir: *dir}, *merge, "")
+		// A store committed per bead stays per bead: an export that left the
+		// flag off must not fold it back into per-plan files (ADR-0067).
+		*perBead = *perBead || committed.PerBead()
 		if !ok {
 			fmt.Fprintf(os.Stderr, "nugit plan normalize: no plan store at %s; nothing to merge\n", *merge)
 			nextBase = beads.NextBase(st, beads.Store{}, nil, nil)
@@ -1962,7 +1972,14 @@ func cmdPlanNormalize(args []string) int {
 			len(st.DuplicateIDs), strings.Join(st.DuplicateIDs, ", "))
 		fmt.Println("    Check each one in `bd` first — normalizing makes the drop permanent.")
 	}
-	out, err := beads.Normalize(st, *split)
+	layout := beads.Monolith
+	switch {
+	case *split && (*perBead || st.PerBead()):
+		layout = beads.PerBead
+	case *split:
+		layout = beads.PerPlan
+	}
+	out, err := beads.NormalizeLayout(st, layout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "nugit plan normalize: %v\n", err)
 		return 1
@@ -1997,7 +2014,7 @@ func cmdPlanNormalize(args []string) int {
 		for _, f := range st.Files {
 			if _, kept := out[f]; !kept && st.Stats[f].Parsed > 0 {
 				stale = append(stale, f)
-				fmt.Printf("  remove  %s (its steps moved into per-plan files)\n", f)
+				fmt.Printf("  remove  %s (its steps moved into %s)\n", f, map[bool]string{true: "per-bead files", false: "per-plan files"}[layout == beads.PerBead])
 			}
 		}
 	}
